@@ -680,18 +680,6 @@ logger.info(
     G_subway.number_of_nodes(), G_subway.number_of_edges(),
 )
 
-# Accessible-only subgraph (all intermediate + alighting stations accessible)
-accessible_complex_ids = {
-    n for n, d in G_subway.nodes(data=True) if d.get("accessible", False)
-}
-G_accessible = G_subway.subgraph(accessible_complex_ids).copy()
-
-logger.info(
-    "Subway graphs built. Full: %d complexes. Accessible-only: %d complexes.",
-    G_subway.number_of_nodes(), G_accessible.number_of_nodes(),
-)
-
-
 ##############################################################################
 # CONNECTED COMPONENTS
 ##############################################################################
@@ -790,6 +778,17 @@ logger.info(
     main_component_idx,
     len(components[main_component_idx]),
     {i: len(components[i]) for i in walk_only_components},
+)
+
+# Build G_accessible AFTER proximity edges so that accessible stations
+# linked only by proximity edges are correctly connected to each other.
+accessible_complex_ids = {
+    n for n, d in G_subway.nodes(data=True) if d.get("accessible", False)
+}
+G_accessible = G_subway.subgraph(accessible_complex_ids).copy()
+logger.info(
+    "G_accessible rebuilt after proximity edges: %d nodes, %d edges.",
+    G_accessible.number_of_nodes(), G_accessible.number_of_edges(),
 )
 
 # Spot-check: known complexes that should all be in the main component
@@ -896,7 +895,7 @@ _graph_sig = json.dumps({
     "n_pcp": len(pcp),
     # Increment when methodology changes (assignment method, walk caps, etc.)
     # to force cache invalidation without deleting files manually.
-    "methodology_version": 3,
+    "methodology_version": 4,
 }, sort_keys=True)
 _graph_hash = hashlib.md5(_graph_sig.encode()).hexdigest()[:8]
 logger.info("Graph fingerprint: %s (used to version matrix caches)", _graph_hash)
@@ -965,91 +964,66 @@ logger.info("Walk time matrices complete.")
 # ASSIGN NEAREST STATIONS BASED ON WALK NETWORK TIMES
 ##############################################################################
 
-logger.info("Assigning nearest stations based on walk network times...")
+logger.info("Assigning nearest stations based on OSM walk network times (not geographic KD-tree)...")
 
-# ── Standard cohort — geographic station assignment ───────────────────────────
-# Assign stations by geographic proximity (KD-tree on coordinates), NOT by
-# walk-network matrix argmin.  The walk matrices have 400-minute values for
-# cross-water pairs; argmin on those picks distant stations incorrectly.
-# The actual boarding/alighting walk times are still looked up from the
-# matrices in the simulation loop, but capped at MAX_BOARDING_WALK_MIN.
-cx_coords_geo = np.array([(g.x, g.y) for g in complexes.geometry])
-cx_tree_geo   = cKDTree(cx_coords_geo)
-cx_ids_arr    = complexes["complex_id"].values
-
-origin_coords_geo = np.array([(g.x, g.y) for g in origins.geometry])
-_, o_idx = cx_tree_geo.query(origin_coords_geo)
-origins["nearest_station"] = cx_ids_arr[o_idx]
-origins["component"]       = origins["nearest_station"].map(component_lookup)
-
-pcp_coords_geo = np.array([(g.x, g.y) for g in pcp.geometry])
-_, p_idx = cx_tree_geo.query(pcp_coords_geo)
-pcp["nearest_station"] = cx_ids_arr[p_idx]
-pcp["component"]       = pcp["nearest_station"].map(component_lookup)
-
-# ── Accessible cohort — geographic assignment within same component ───────────
-acc_coords_geo = np.array([(g.x, g.y) for g in accessible_stations.geometry])
+cx_ids_arr     = complexes["complex_id"].values
 acc_cx_ids_arr = accessible_stations["complex_id"].values
 acc_comp_arr   = accessible_stations["component"].values
 
-# Pre-build one KD-tree per component for accessible stations
-_acc_trees: dict = {}
-for _comp_id in np.unique(acc_comp_arr[~pd.isna(acc_comp_arr)]):
-    _mask = acc_comp_arr == _comp_id
-    _acc_trees[_comp_id] = (cKDTree(acc_coords_geo[_mask]), acc_cx_ids_arr[_mask])
-
-origins_access_nearest = []
+# ── Standard cohort ───────────────────────────────────────────────────────────
+std_nearest = []
 for i in range(len(origins)):
-    comp = origins.iloc[i]["component"]
-    if pd.isna(comp) or comp not in _acc_trees:
-        origins_access_nearest.append(np.nan)
-        continue
-    _tree, _ids = _acc_trees[comp]
-    ox, oy = origins.iloc[i].geometry.x, origins.iloc[i].geometry.y
-    _, best = _tree.query([ox, oy])
-    origins_access_nearest.append(_ids[best])
+    walk_times = W_origin_to_station[i]          # [n_complexes]
+    reachable  = walk_times <= MAX_BOARDING_WALK_MIN
+    if not np.any(reachable):
+        std_nearest.append(None)                  # walk-only fallback
+    else:
+        best = int(np.argmin(np.where(reachable, walk_times, np.inf)))
+        std_nearest.append(cx_ids_arr[best])
 
-origins_access["nearest_station"] = origins_access_nearest
+origins["nearest_station"] = std_nearest
+origins["component"]       = origins["nearest_station"].map(component_lookup)
+
+# ── Accessible cohort ─────────────────────────────────────────────────────────
+# Must be on the same component as the origin's standard station so that
+# accessible vs. standard comparisons are apples-to-apples.
+acc_nearest = []
+for i in range(len(origins)):
+    std_comp   = origins.iloc[i]["component"]
+    walk_times = W_origin_to_acc_station[i]      # [n_accessible_stations]
+    reachable  = (
+        (walk_times <= MAX_BOARDING_WALK_MIN)
+        & np.array([c == std_comp for c in acc_comp_arr])
+    )
+    if not np.any(reachable):
+        acc_nearest.append(np.nan)
+    else:
+        best = int(np.argmin(np.where(reachable, walk_times, np.inf)))
+        acc_nearest.append(acc_cx_ids_arr[best])
+
+origins_access["nearest_station"] = acc_nearest
 origins_access["component"]       = origins_access["nearest_station"].map(component_lookup)
 
-# ── Accessible cohort — PCPs ──────────────────────────────────────────────────
-pcp_access_nearest = []
-for j in range(len(pcp)):
-    comp = pcp.iloc[j]["component"]
-    if pd.isna(comp) or comp not in _acc_trees:
-        pcp_access_nearest.append(np.nan)
-        continue
-    _tree, _ids = _acc_trees[comp]
-    px, py = pcp.iloc[j].geometry.x, pcp.iloc[j].geometry.y
-    _, best = _tree.query([px, py])
-    pcp_access_nearest.append(_ids[best])
+# PCP component assignment (used only for logging, not the simulation loop)
+pcp_coords_geo = np.array([(g.x, g.y) for g in pcp.geometry])
+cx_coords_geo  = np.array([(g.x, g.y) for g in complexes.geometry])
+cx_tree_geo    = cKDTree(cx_coords_geo)
+_, p_idx = cx_tree_geo.query(pcp_coords_geo)
+pcp["nearest_station"] = cx_ids_arr[p_idx]
+pcp["component"]       = pcp["nearest_station"].map(component_lookup)
+pcp_access["nearest_station"] = pcp["nearest_station"]   # accessible PCP lookup unused in loop
+pcp_access["component"]       = pcp["component"]
 
-pcp_access["nearest_station"] = pcp_access_nearest
-pcp_access["component"]       = pcp_access["nearest_station"].map(component_lookup)
-
+n_no_std_origin    = sum(s is None for s in origins["nearest_station"])
 n_no_access_origin = origins_access["nearest_station"].isna().sum()
-n_no_access_pcp    = pcp_access["nearest_station"].isna().sum()
 logger.info(
-    "  %d origin(s) have no accessible station on their component "
-    "— will fall back to walk-only travel time.", n_no_access_origin
+    "  %d origins have no reachable standard station (walk-only fallback).",
+    n_no_std_origin,
 )
 logger.info(
-    "  %d PCP location(s) have no accessible station on their component.",
-    n_no_access_pcp,
+    "  %d origins have no accessible station within %d min walk (accessible fallback).",
+    n_no_access_origin, MAX_BOARDING_WALK_MIN,
 )
-
-# ── Walk-time distribution diagnostics ───────────────────────────────────────
-for _name, _mat in [("W_origin_to_pcp", W_origin_to_pcp),
-                    ("W_origin_to_station", W_origin_to_station)]:
-    _fin = _mat[np.isfinite(_mat)]
-    logger.info(
-        "  %s: mean=%.1f min  median=%.1f  >60min=%.1f%%  >120min=%.1f%%",
-        _name, _fin.mean(), float(np.median(_fin)),
-        100*(_fin > 60).mean(), 100*(_fin > 120).mean(),
-    )
-
-
-
 
 ##############################################################################
 # SANITY CHECK: accessible boarding walk ≥ best-of-all-stations walk
@@ -1159,9 +1133,15 @@ for i in tqdm(range(len(origins))):
     start_normal = row["nearest_station"]
     start_access = row_access["nearest_station"]
 
-    if pd.isna(start_normal):
-        logger.warning("Origin %d: no standard station assigned — skipping.", i)
-        continue
+    if start_normal is None or (isinstance(start_normal, float) and np.isnan(start_normal)):
+        start_normal = "__walk_only__"   # sentinel — handled by has_subway_service=False below
+
+    origin_component   = origins.iloc[i]["component"]
+    has_subway_service = (
+        pd.notna(origin_component)
+        and int(origin_component) not in walk_only_components
+        and start_normal != "__walk_only__"
+    )
 
     # Direct walk time (OSM network) from this origin to every PCP.
     direct_walk_times = W_origin_to_pcp[i].astype(np.float64)
@@ -1194,10 +1174,7 @@ for i in tqdm(range(len(origins))):
             G_subway, start_normal, weight="weight"
         )
         # Cap boarding walk at MAX_BOARDING_WALK_MIN.
-        walk_to_start = min(
-            float(W_origin_to_station[i, station_idx[start_normal]]),
-            MAX_BOARDING_WALK_MIN,
-        )
+        walk_to_start = float(W_origin_to_station[i, station_idx[start_normal]])
 
         subway_times_normal = np.full(len(pcp), np.inf)
         for alighting_cx, subway_min in lengths_normal.items():
@@ -1238,8 +1215,6 @@ for i in tqdm(range(len(origins))):
             G_accessible, start_access, weight="weight"
         )
         walk_to_acc_start = float(W_origin_to_acc_station[i, acc_sta_idx[start_access]])
-        if walk_to_acc_start > MAX_BOARDING_WALK_MIN:
-            walk_to_acc_start = MAX_BOARDING_WALK_MIN
 
         subway_times_access = np.full(len(pcp), np.inf)
         for alighting_cx, subway_min in lengths_access.items():
@@ -1342,12 +1317,12 @@ for b_name, b_df in results_df.groupby("boroname"):
     desert_rate_acc = (b_df["pcp_30m_accessible"] == 0).mean() * 100
     
     # Standard travel times
-    mean_time_std = b_df["nearest_pcp_standard"].mean()
-    median_time_std = b_df["nearest_pcp_standard"].median()
+    mean_time_std = b_df["nearest_pcp_standard"].replace(np.inf, np.nan).mean()
+    median_time_std = b_df["nearest_pcp_standard"].replace(np.inf, np.nan).median()
     
     # Accessible travel times
-    mean_time_acc = b_df["nearest_pcp_accessible"].mean()
-    median_time_acc = b_df["nearest_pcp_accessible"].median()
+    mean_time_acc = b_df["nearest_pcp_accessible"].replace(np.inf, np.nan).mean()
+    median_time_acc = b_df["nearest_pcp_accessible"].replace(np.inf, np.nan).median()
     
     # Difference in travel time
     mean_diff = b_df["difference_minutes"].mean()

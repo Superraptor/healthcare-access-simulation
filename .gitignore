@@ -2,3 +2,4 @@ data/
 output/
 *copy*
 __pycache__
+.venv
