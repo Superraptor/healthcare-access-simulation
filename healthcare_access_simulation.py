@@ -80,7 +80,7 @@ pd.set_option("future.no_silent_downcasting", True)
 # PARAMETERS
 ##############################################################################
 
-N_SIMULATIONS = 100  # Increase to 10_000 for production runs
+N_SIMULATIONS = 10000  # Increase to 10_000 for production runs
 
 ACCESS_THRESHOLDS = [15, 30, 45]  # minutes
 
@@ -1536,7 +1536,7 @@ def print_disparity_by_quartile(df: pd.DataFrame, label: str) -> None:
     for race in race_pct_cols:
         qcol = race.replace("_pct", "_quartile")
         groups = [
-            df.loc[df[qcol] == q, "difference_minutes"].dropna()
+            df.loc[df[qcol] == q, "difference_minutes"].replace(np.inf, np.nan).dropna()
             for q in df[qcol].dropna().unique()
         ]
         if len(groups) < 2:
