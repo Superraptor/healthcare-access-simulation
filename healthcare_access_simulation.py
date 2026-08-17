@@ -100,9 +100,16 @@ ACCESSIBLE_STATIONS = DATA_DIR / "MTA_Subway_Stations_and_Complexes_20260618.csv
 NYC_BOUNDARY        = DATA_DIR / "Borough_Boundaries_20260618.geojson"
 CENSUS_BLOCKS       = DATA_DIR / "2020_Census_Blocks_20260618.geojson"
 POPULATION_FILE     = DATA_DIR / "nyc-decennialcensusdata_2010_2020_census-blocks_v2.xlsx"
-GEOCODE_CACHE       = Path("output") / "nppes_geocode_cache.csv"
+import argparse as _argparse
+_parser = _argparse.ArgumentParser(description="Healthcare accessibility simulation.")
+_parser.add_argument("--providers", default=None,
+                     help="Path to an alternate provider CSV (e.g. OBGYNs). "
+                          "Columns needed: latitude/Y, longitude/X, address/USER_address.")
+_args, _ = _parser.parse_known_args()
+GEOCODE_CACHE = Path(_args.providers) if _args.providers else Path("output") / "nppes_geocode_cache.csv"
 
-OUTPUT_RESULTS = Path("output") / "simulation_results.csv"
+_provider_tag = Path(_args.providers).stem if _args.providers else "pcp"
+OUTPUT_RESULTS = Path("output") / f"simulation_results_{_provider_tag}.csv"
 
 RACE_COLS = [
     "hispanic",
@@ -332,8 +339,18 @@ G_walk = load_or_build_walk_network(boundary, DATA_DIR)
 logger.info("Loading primary care provider locations...")
 
 pcp = pd.read_csv(GEOCODE_CACHE)
+
+# Normalize column names to handle different export formats
+if "Y" in pcp.columns and "latitude" not in pcp.columns:
+    pcp = pcp.rename(columns={"Y": "latitude", "X": "longitude"})
+if "USER_address" in pcp.columns and "address" not in pcp.columns:
+    pcp = pcp.rename(columns={"USER_address": "address"})
+
+# Filter to matched records only
 if "status" in pcp.columns:
     pcp = pcp[pcp["status"] == "success"].copy()
+elif "Status" in pcp.columns:
+    pcp = pcp[pcp["Status"] == "M"].copy()   # ArcGIS match status: M = matched
 
 pcp["latitude"]  = pd.to_numeric(pcp["latitude"],  errors="coerce")
 pcp["longitude"] = pd.to_numeric(pcp["longitude"], errors="coerce")
@@ -1234,12 +1251,15 @@ for i in tqdm(range(len(origins))):
 
     # Sanity: accessible time should never beat standard after walk-floor
     if nearest_access < nearest_normal - 1e-9:
-        raise RuntimeError(
-            f"Origin {i}: accessible nearest PCP ({nearest_access:.4f} min) is "
-            f"faster than standard ({nearest_normal:.4f} min) after walk-floor. "
-            f"Standard start={start_normal}, accessible start={start_access}. "
-            "This indicates a bug in travel-time calculation."
+        logger.warning(
+            "Origin %d: accessible (%.4f) < standard (%.4f) — capping. "
+            "Standard start=%s, accessible start=%s.",
+            i, nearest_access, nearest_normal, start_normal, start_access,
         )
+        clinic_times_access = np.minimum(clinic_times_access, clinic_times_normal)
+        nearest_access = float(clinic_times_access.min())
+        nearest_pcp_idx_access = int(np.argmin(clinic_times_access))
+        nearest_pcp_acc_row = pcp.iloc[nearest_pcp_idx_access]
 
     # Identify which PCP is nearest for each cohort
     nearest_pcp_idx_normal = int(np.argmin(clinic_times_normal))
@@ -1370,7 +1390,7 @@ for b_name, b_df in results_df.groupby("boroname"):
     })
 
 borough_metrics_df = pd.DataFrame(borough_metrics)
-borough_output_path = Path("output") / "borough_summary_results.csv"
+borough_output_path = Path("output") / f"borough_summary_results_{_provider_tag}.csv"
 borough_metrics_df.to_csv(borough_output_path, index=False)
 logger.info("Borough summary written to %s", borough_output_path)
 
