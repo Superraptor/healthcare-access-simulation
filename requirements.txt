@@ -1,0 +1,14 @@
+folium
+geopandas
+geopy
+jupyter
+matplotlib
+networkx
+numpy
+openpyxl
+osmnx
+pandas
+partridge
+scipy
+shapely
+tqdm

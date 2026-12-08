@@ -1,0 +1,11 @@
+provider_type,group,weighted_origins,unrestricted_pct,restricted_pct,change_pp,relative_loss_pct
+PCP,"Asian, NH",1567,85.4,81.6,-3.8,4.5
+PCP,"Black, NH",2066,89.9,85.4,-4.4,5.0
+PCP,"Hispanic/Latino",2896,88.0,83.2,-4.8,5.4
+PCP,"White, NH",2948,89.5,84.5,-5.0,5.6
+PCP,"Other, NH",522,87.8,83.6,-4.2,4.8
+OB/GYN,"Asian, NH",1567,73.4,35.6,-37.8,51.5
+OB/GYN,"Black, NH",2066,80.5,25.3,-55.2,68.5
+OB/GYN,"Hispanic/Latino",2896,77.9,24.2,-53.7,69.0
+OB/GYN,"White, NH",2948,81.2,41.6,-39.6,48.8
+OB/GYN,"Other, NH",522,76.5,32.1,-44.3,58.0

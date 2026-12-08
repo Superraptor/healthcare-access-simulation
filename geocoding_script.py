@@ -1,9 +1,14 @@
 """
-Build a geocoding cache for NYC primary care providers
-from the NPPES dissemination ZIP.
+Build a geocoding cache for NYC primary care (PCP) or OB/GYN providers
+from the CMS NPPES data dissemination ZIP.
+
+Usage:
+    python geocoding_script.py --specialty pcp
+    python geocoding_script.py --specialty obgyn
 
 Outputs:
-    output/nppes_geocode_cache.csv
+    output/nppes_geocode_cache.csv        (pcp)
+    output/nppes_geocode_cache_obgyn.csv  (obgyn)
 
 This script is intentionally conservative and follows
 Nominatim usage guidelines:
@@ -11,8 +16,8 @@ Nominatim usage guidelines:
 https://operations.osmfoundation.org/policies/nominatim/
 """
 
+import argparse
 import os
-import time
 import zipfile
 import pandas as pd
 from tqdm import tqdm
@@ -20,27 +25,52 @@ from geopy.geocoders import Nominatim
 from geopy.extra.rate_limiter import RateLimiter
 
 ##############################################################################
-# FILES
+# FILES & SPECIALTY TAXONOMIES
 ##############################################################################
 
-NPPES_ZIP = (
-    "data/NPPES_Data_Dissemination_June_2026_V2.zip"
-)
+NPPES_ZIP = "data/NPPES_Data_Dissemination_June_2026_V2.zip"
 
-CACHE_FILE = (
-    "output/nppes_geocode_cache.csv"
-)
-
-##############################################################################
-# FILTERS
-##############################################################################
-
-PRIMARY_CARE_TAXONOMIES = {
-    "207Q00000X",   # Family Medicine
-    "207R00000X",   # Internal Medicine
-    "208D00000X",   # General Practice
-    "261QP2300X"    # Clinic/Center - Primary Care
+SPECIALTY_CONFIG = {
+    "pcp": {
+        "cache_file": "output/nppes_geocode_cache.csv",
+        "taxonomies": {
+            "207Q00000X",  # Family Medicine
+            "207R00000X",  # Internal Medicine
+            "208D00000X",  # General Practice
+            "261QP2300X",  # Clinic/Center - Primary Care
+        },
+    },
+    "obgyn": {
+        "cache_file": "output/nppes_geocode_cache_obgyn.csv",
+        "taxonomies": {
+            "207V00000X",  # Obstetrics & Gynecology Physician
+            "207VF0040X",  # Urogynecology and Reconstructive Pelvic Surgery
+            "207VX0201X",  # Gynecologic Oncology
+            "207VG0400X",  # Gynecology
+            "207VH0002X",  # Hospice and Palliative Medicine (OB/GYN)
+            "207VM0101X",  # Maternal & Fetal Medicine
+            "207VB0002X",  # Obesity Medicine (OB/GYN)
+            "207VX0000X",  # Obstetrics
+            "207VE0102X",  # Reproductive Endocrinology
+            "2088F0040X",  # Female Pelvic Medicine and Reconstructive Surgery
+        },
+    },
 }
+
+parser = argparse.ArgumentParser(
+    description="Extract and geocode NYC providers from the CMS NPPES ZIP."
+)
+parser.add_argument(
+    "--specialty",
+    choices=sorted(SPECIALTY_CONFIG.keys()),
+    default="pcp",
+    help="Provider specialty set to extract and geocode (default: pcp).",
+)
+args = parser.parse_args()
+
+CACHE_FILE = SPECIALTY_CONFIG[args.specialty]["cache_file"]
+TARGET_TAXONOMIES = SPECIALTY_CONFIG[args.specialty]["taxonomies"]
+os.makedirs(os.path.dirname(CACHE_FILE), exist_ok=True)
 
 ##############################################################################
 # NOMINATIM SETTINGS
@@ -229,7 +259,7 @@ with zipfile.ZipFile(
                 continue
 
             ##################################################################
-            # PRIMARY CARE ONLY
+            # TARGET SPECIALTY TAXONOMIES ONLY
             ##################################################################
 
             taxonomy_cols = [
@@ -247,7 +277,7 @@ with zipfile.ZipFile(
                         taxonomy_cols
                     ]
                     .isin(
-                        PRIMARY_CARE_TAXONOMIES
+                        TARGET_TAXONOMIES
                     )
                     .any(axis=1)
                 )

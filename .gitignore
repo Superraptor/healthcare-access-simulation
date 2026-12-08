@@ -1,5 +1,8 @@
-data/
-output/
+/data/
+/output/
+/nyc-open-data/
 *copy*
-__pycache__
+__pycache__/
+*.pyc
 .venv
+.DS_Store
